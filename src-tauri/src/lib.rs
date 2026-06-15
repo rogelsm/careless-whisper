@@ -215,7 +215,20 @@ fn setup_fifo_listener(app_handle: tauri::AppHandle) {
     let _ = std::fs::remove_file(&fifo_path);
 
     // Create the FIFO
-    let fifo_c = std::ffi::CString::new(fifo_path.to_str().unwrap()).unwrap();
+    let fifo_str = match fifo_path.to_str() {
+        Some(s) => s,
+        None => {
+            log::error!("FIFO path contains invalid UTF-8: {}", fifo_path.display());
+            return;
+        }
+    };
+    let fifo_c = match std::ffi::CString::new(fifo_str) {
+        Ok(c) => c,
+        Err(e) => {
+            log::error!("FIFO path contains null byte: {}", e);
+            return;
+        }
+    };
     let ret = unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) };
     if ret != 0 {
         log::error!(
@@ -434,6 +447,8 @@ pub fn run() {
             set_active_model,
             check_accessibility,
             request_accessibility,
+            check_microphone,
+            request_microphone,
             get_launch_at_login,
             set_launch_at_login,
             get_recent_logs,

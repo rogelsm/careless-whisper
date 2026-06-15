@@ -118,4 +118,65 @@ mod tests {
         let result = resample_to_16k(vec![], 44100, 1);
         assert!(result.is_ok());
     }
+
+    #[test]
+    fn test_resample_single_sample_at_16k() {
+        let samples = vec![0.42];
+        let result = resample_to_16k(samples.clone(), 16000, 1).unwrap();
+        assert_eq!(result, samples);
+    }
+
+    #[test]
+    fn test_resample_two_samples_at_16k() {
+        let samples = vec![0.1, 0.9];
+        let result = resample_to_16k(samples.clone(), 16000, 1).unwrap();
+        assert_eq!(result, samples);
+    }
+
+    #[test]
+    fn test_resample_single_sample_needs_resampling() {
+        // Very short input requiring resampling should not panic
+        let result = resample_to_16k(vec![0.5], 44100, 1);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_stereo_averaging_correctness_known_values() {
+        // L=1.0 R=0.0 => mono=0.5, L=0.0 R=1.0 => mono=0.5, L=0.6 R=0.4 => mono=0.5
+        let samples = vec![1.0, 0.0, 0.0, 1.0, 0.6, 0.4];
+        let result = resample_to_16k(samples, 16000, 2).unwrap();
+        assert_eq!(result.len(), 3);
+        for (i, val) in result.iter().enumerate() {
+            assert!(
+                (val - 0.5).abs() < 1e-6,
+                "sample {} was {} expected 0.5",
+                i,
+                val
+            );
+        }
+    }
+
+    #[test]
+    fn test_three_channel_to_mono_averaging() {
+        // 3-channel: [0.3, 0.6, 0.9] => avg = 0.6
+        let samples = vec![0.3, 0.6, 0.9];
+        let result = resample_to_16k(samples, 16000, 3).unwrap();
+        assert_eq!(result.len(), 1);
+        assert!((result[0] - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_resample_22050_to_16000() {
+        let num_samples = 22050; // 1 second at 22.05kHz
+        let samples: Vec<f32> = (0..num_samples)
+            .map(|i| (i as f32 * 0.001).sin())
+            .collect();
+        let result = resample_to_16k(samples, 22050, 1).unwrap();
+        let ratio = result.len() as f64 / 16000.0;
+        assert!(
+            ratio > 0.9 && ratio < 1.2,
+            "ratio was {} for 22050->16000",
+            ratio
+        );
+    }
 }

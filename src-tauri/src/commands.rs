@@ -155,6 +155,17 @@ fn spawn_transcription(
 pub async fn start_recording(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let settings = state.settings.lock().unwrap().clone();
 
+    // Gap 3: If target_focus is None (e.g. recording started from UI instead of
+    // hotkey), capture the frontmost app now as a fallback.
+    {
+        let mut target = state.target_focus.lock().unwrap();
+        if target.is_none() {
+            let frontmost = crate::output::paste::get_frontmost_target();
+            log::info!("[start_recording] fallback target_focus = {:?}", frontmost);
+            *target = frontmost;
+        }
+    }
+
     if settings.lower_volume_while_recording {
         match crate::audio::volume::get_system_volume() {
             Ok(vol) => {
@@ -167,7 +178,43 @@ pub async fn start_recording(app: AppHandle, state: State<'_, AppState>) -> Resu
         }
     }
 
-    let handle = crate::audio::capture::start_capture(settings.max_recording_seconds)?;
+    let handle = crate::audio::capture::start_capture(settings.max_recording_seconds)
+        .map_err(|e| {
+            // Gap 4: Emit a user-friendly transcription-error event for permission denial
+            if e == "MICROPHONE_PERMISSION_DENIED" {
+                let msg = "Microphone access denied. Please grant microphone permission in System Settings → Privacy & Security → Microphone.";
+                emit_transcription_error(&app, msg);
+                return msg.to_string();
+            }
+            e
+        })?;
+
+    // Gap 1: Spawn auto-stop timer that watches max_reached flag
+    let max_reached = handle.max_reached.clone();
+    let max_seconds = settings.max_recording_seconds;
+    let app_timer = app.clone();
+    tokio::spawn(async move {
+        use std::sync::atomic::Ordering;
+        // Poll every 500ms (cheap — just an atomic load)
+        let mut elapsed = 0u32;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            elapsed += 500;
+            if max_reached.load(Ordering::Acquire) {
+                log::info!(
+                    "[auto-stop] max recording duration ({max_seconds}s) reached, emitting hotkey-stop"
+                );
+                let _ = app_timer.emit("recording-max-reached", ());
+                let _ = app_timer.emit("hotkey-stop", ());
+                break;
+            }
+            // Safety: also break if we've waited longer than max + 2s buffer
+            if elapsed > (max_seconds * 1000) + 2000 {
+                break;
+            }
+        }
+    });
+
     *state.recording.lock().unwrap() = Some(handle);
 
     if let Some(win) = app.get_webview_window("overlay") {
@@ -510,5 +557,61 @@ mod tests {
         assert!(validate_model_name("tiny/evil").is_err());
         assert!(validate_model_name("tiny\0evil").is_err());
         assert!(validate_model_name("").is_err());
+    }
+
+    #[test]
+    fn test_validate_model_case_sensitive() {
+        assert!(validate_model_name("Tiny").is_err());
+        assert!(validate_model_name("BASE").is_err());
+        assert!(validate_model_name("Small").is_err());
+        assert!(validate_model_name("MEDIUM").is_err());
+        assert!(validate_model_name("Large-V3").is_err());
+    }
+
+    #[test]
+    fn test_validate_model_error_message_contains_name() {
+        let result = validate_model_name("bogus");
+        assert!(result.is_err());
+        let msg = result.unwrap_err();
+        assert!(msg.contains("bogus"), "Error should contain the invalid name");
+        assert!(msg.contains("tiny"), "Error should list valid models");
+        assert!(msg.contains("large-v3"), "Error should list valid models");
+    }
+
+    #[test]
+    fn test_validate_model_whitespace_variants() {
+        assert!(validate_model_name(" tiny").is_err());
+        assert!(validate_model_name("tiny ").is_err());
+        assert!(validate_model_name(" ").is_err());
+        assert!(validate_model_name("\ttiny").is_err());
+        assert!(validate_model_name("tiny\n").is_err());
+    }
+
+    #[test]
+    fn test_validate_model_similar_names() {
+        // Names close to valid but not exact matches
+        assert!(validate_model_name("large").is_err());
+        assert!(validate_model_name("large-v2").is_err());
+        assert!(validate_model_name("large-v3-turbo").is_err());
+        assert!(validate_model_name("base.en").is_err());
+        assert!(validate_model_name("tiny.en").is_err());
+    }
+
+    #[test]
+    fn test_valid_models_list_is_complete() {
+        assert_eq!(VALID_MODELS.len(), 5);
+        assert!(VALID_MODELS.contains(&"tiny"));
+        assert!(VALID_MODELS.contains(&"base"));
+        assert!(VALID_MODELS.contains(&"small"));
+        assert!(VALID_MODELS.contains(&"medium"));
+        assert!(VALID_MODELS.contains(&"large-v3"));
+    }
+
+    #[test]
+    fn test_validate_model_special_characters() {
+        assert!(validate_model_name("tiny;rm -rf /").is_err());
+        assert!(validate_model_name("tiny|cat /etc/passwd").is_err());
+        assert!(validate_model_name("tiny&echo pwned").is_err());
+        assert!(validate_model_name("tiny$(whoami)").is_err());
     }
 }

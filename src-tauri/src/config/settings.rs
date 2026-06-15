@@ -174,4 +174,132 @@ mod tests {
             assert_eq!(round_tripped, *expected);
         }
     }
+
+    #[test]
+    fn test_recording_mode_serialization_roundtrip() {
+        let modes = [RecordingMode::PushToTalk, RecordingMode::Toggle];
+        for mode in &modes {
+            let json = serde_json::to_string(mode).unwrap();
+            let deserialized: RecordingMode = serde_json::from_str(&json).unwrap();
+            assert_eq!(*mode, deserialized);
+        }
+    }
+
+    #[test]
+    fn test_recording_mode_serialized_values() {
+        // Verify the exact snake_case serialization format
+        assert_eq!(
+            serde_json::to_string(&RecordingMode::PushToTalk).unwrap(),
+            "\"push_to_talk\""
+        );
+        assert_eq!(
+            serde_json::to_string(&RecordingMode::Toggle).unwrap(),
+            "\"toggle\""
+        );
+    }
+
+    #[test]
+    fn test_overlay_position_serialized_values() {
+        assert_eq!(
+            serde_json::to_string(&OverlayPosition::TopCenter).unwrap(),
+            "\"top_center\""
+        );
+        assert_eq!(
+            serde_json::to_string(&OverlayPosition::BottomCenter).unwrap(),
+            "\"bottom_center\""
+        );
+        assert_eq!(
+            serde_json::to_string(&OverlayPosition::TopLeft).unwrap(),
+            "\"top_left\""
+        );
+        assert_eq!(
+            serde_json::to_string(&OverlayPosition::TopRight).unwrap(),
+            "\"top_right\""
+        );
+    }
+
+    #[test]
+    fn test_invalid_recording_mode_rejected() {
+        let result: Result<RecordingMode, _> = serde_json::from_str("\"invalid_mode\"");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_invalid_overlay_position_rejected() {
+        let result: Result<OverlayPosition, _> = serde_json::from_str("\"center\"");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_settings_custom_values_roundtrip() {
+        let settings = Settings {
+            hotkey: "Alt+Z".to_string(),
+            recording_mode: RecordingMode::PushToTalk,
+            active_model: "large-v3".to_string(),
+            language: "en".to_string(),
+            auto_paste: false,
+            max_recording_seconds: 30,
+            launch_at_login: true,
+            overlay_position: OverlayPosition::BottomCenter,
+            lower_volume_while_recording: false,
+        };
+        let json = serde_json::to_string_pretty(&settings).unwrap();
+        let deserialized: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(settings, deserialized);
+    }
+
+    #[test]
+    fn test_settings_save_and_load_via_tempdir() {
+        // Test serialization to file and deserialization from file using a temp directory
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+
+        let settings = Settings {
+            hotkey: "Ctrl+M".to_string(),
+            recording_mode: RecordingMode::PushToTalk,
+            active_model: "small".to_string(),
+            language: "fr".to_string(),
+            auto_paste: false,
+            max_recording_seconds: 60,
+            launch_at_login: true,
+            overlay_position: OverlayPosition::TopRight,
+            lower_volume_while_recording: false,
+        };
+
+        let json = serde_json::to_string_pretty(&settings).unwrap();
+        std::fs::write(&path, &json).unwrap();
+
+        let loaded_json = std::fs::read_to_string(&path).unwrap();
+        let loaded: Settings = serde_json::from_str(&loaded_json).unwrap();
+        assert_eq!(settings, loaded);
+    }
+
+    #[test]
+    fn test_settings_partial_json_uses_defaults_for_missing() {
+        // Only required fields, lower_volume_while_recording should default to true
+        let json = r#"{
+            "hotkey": "X",
+            "recording_mode": "toggle",
+            "active_model": "tiny",
+            "language": "de",
+            "auto_paste": false,
+            "max_recording_seconds": 10,
+            "launch_at_login": true,
+            "overlay_position": "top_left"
+        }"#;
+        let settings: Settings = serde_json::from_str(json).unwrap();
+        assert_eq!(settings.hotkey, "X");
+        assert_eq!(settings.active_model, "tiny");
+        assert_eq!(settings.language, "de");
+        assert!(!settings.auto_paste);
+        assert_eq!(settings.max_recording_seconds, 10);
+        assert!(settings.launch_at_login);
+        assert_eq!(settings.overlay_position, OverlayPosition::TopLeft);
+        assert!(settings.lower_volume_while_recording); // default_true
+    }
+
+    #[test]
+    fn test_default_true_helper() {
+        assert!(default_true());
+    }
 }
